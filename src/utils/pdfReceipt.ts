@@ -30,11 +30,10 @@ export function generateReceiptPdf(applications: any[], institute: any): Promise
 
       // Institute Logo Placeholder & Name
       doc.fontSize(16).fillColor('#1e3a8a').text(institute.name, { align: 'left' });
-      doc.fontSize(10).fillColor('#4b5563').text(`Code: ${institute.code} | GSTIN: ${institute.gstin || 'N/A'}`);
-      doc.text(`Address: Mumbai, Maharashtra, India`, { lineGap: 15 });
+      doc.fontSize(10).fillColor('#4b5563').text(`Mumbai, Maharashtra`, { lineGap: 12 });
 
-      // Invoice Title
-      doc.fontSize(20).fillColor('#111827').text('TAX INVOICE / RECEIPT', { align: 'right' });
+      // Receipt Title
+      doc.fontSize(20).fillColor('#111827').text('RECEIPT', { align: 'right' });
       doc.moveDown(1);
 
       // Horizontal line separator
@@ -45,7 +44,7 @@ export function generateReceiptPdf(applications: any[], institute: any): Promise
       const currentY = doc.y;
       
       // Left Column: Student Details
-      doc.fontSize(11).fillColor('#1e3a8a').text('BILL TO (APPLICANT):', 40, currentY);
+      doc.fontSize(11).fillColor('#1e3a8a').text('APPLICANT DETAILS:', 40, currentY);
       doc.fontSize(10).fillColor('#1f2937');
       doc.text(`Name: ${studentName}`);
       doc.text(`Email: ${studentEmail}`);
@@ -59,7 +58,7 @@ export function generateReceiptPdf(applications: any[], institute: any): Promise
       doc.text(`Transaction ID: ${txnId}`, 340);
       doc.text(`Date & Time: ${dateStr}`, 340);
       doc.text(`Payment Gateway: PayU`, 340);
-      doc.text(`Status: Paid / Success`, 340);
+      doc.text(`Status: PAID`, 340);
 
       doc.y = Math.max(doc.y, currentY + 110);
       doc.moveDown(1);
@@ -134,7 +133,7 @@ export function generateReceiptPdf(applications: any[], institute: any): Promise
         doc.text(app.service.name, 45, rowY + 8, { width: 180, ellipsis: true });
         doc.text(details, 230, rowY + 8, { width: 70 });
         doc.text(`Rs. ${base.toFixed(2)}`, 310, rowY + 8, { width: 60, align: 'right' });
-        doc.text(`${app.service.isGstExempt ? 'Exempt' : `${app.service.gstRate}%`}`, 380, rowY + 8, { width: 50, align: 'right' });
+        doc.text(`${app.service.isGstExempt ? 'N/A' : `${app.service.gstRate}%`}`, 380, rowY + 8, { width: 50, align: 'right' });
         doc.text(`Rs. ${gst.toFixed(2)}`, 440, rowY + 8, { width: 60, align: 'right' });
         doc.text(`Rs. ${total.toFixed(2)}`, 505, rowY + 8, { width: 45, align: 'right' });
 
@@ -160,10 +159,10 @@ export function generateReceiptPdf(applications: any[], institute: any): Promise
       doc.text('Total Base Amount:', startX, summaryY, { width: 120 });
       doc.text(`Rs. ${totalBase.toFixed(2)}`, 460, summaryY, { width: 90, align: 'right' });
 
-      doc.text('CGST Split (50%):', startX, doc.y + 6, { width: 120 });
+      doc.text('CGST (9%):', startX, doc.y + 6, { width: 120 });
       doc.text(`Rs. ${totalCgst.toFixed(2)}`, 460, doc.y, { width: 90, align: 'right' });
 
-      doc.text('SGST Split (50%):', startX, doc.y + 6, { width: 120 });
+      doc.text('SGST (9%):', startX, doc.y + 6, { width: 120 });
       doc.text(`Rs. ${totalSgst.toFixed(2)}`, 460, doc.y, { width: 90, align: 'right' });
 
       doc.text('Total Tax (GST):', startX, doc.y + 6, { width: 120 });
@@ -178,7 +177,7 @@ export function generateReceiptPdf(applications: any[], institute: any): Promise
 
       // Grand Total
       doc.fontSize(12).fillColor('#1e3a8a').text('Grand Total:', startX, doc.y + 10, { width: 120 });
-      doc.text(`Rs. ${finalGrandTotal.toFixed(0)}`, 460, doc.y, { width: 90, align: 'right' });
+      doc.text(`Rs. ${finalGrandTotal.toFixed(2)}`, 460, doc.y, { width: 90, align: 'right' });
 
       // Footer
       doc.rect(0, 830, 595.28, 12).fill('#1e3a8a');

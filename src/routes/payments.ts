@@ -164,7 +164,7 @@ router.post('/callback/success', async (req: Request, res: Response) => {
     await processSuccessfulPayment(txnid, amount, req.body);
 
     // Redirect student back to frontend success page
-    const clientUrl = `http://localhost:5173/success?txnId=${txnid}&amount=${amount}`;
+    const clientUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/success?txnId=${txnid}&amount=${amount}`;
     res.redirect(clientUrl);
   } catch (error) {
     console.error('Payment success callback processing error:', error);
@@ -204,7 +204,7 @@ router.post('/callback/failure', async (req: Request, res: Response) => {
       });
     } catch (err) {}
 
-    const clientUrl = `http://localhost:5173/failure?txnId=${txnid}`;
+    const clientUrl = `${process.env.CLIENT_URL || 'http://localhost:5173'}/failure?txnId=${txnid}`;
     res.redirect(clientUrl);
   } catch (error) {
     console.error('Payment failure callback processing error:', error);

@@ -18,7 +18,6 @@ router.get('/institutes', async (req: Request, res: Response) => {
         id: true,
         name: true,
         code: true,
-        gstin: true,
       },
     });
     res.json(institutes);
@@ -234,8 +233,8 @@ router.post('/checkout', async (req: Request, res: Response) => {
         email: payuHashParams.email,
         phone: studentPhone,
         hash: hash,
-        surl: `http://localhost:5000/api/payments/callback/success`,
-        furl: `http://localhost:5000/api/payments/callback/failure`,
+        surl: `${process.env.BACKEND_URL || 'http://localhost:5000'}/api/payments/callback/success`,
+        furl: `${process.env.BACKEND_URL || 'http://localhost:5000'}/api/payments/callback/failure`,
       },
     });
   } catch (error) {
