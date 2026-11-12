@@ -1,8 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import * as jwt from 'jsonwebtoken';
 import { PrismaClient } from '@prisma/client';
+import { JWT_SECRET, JWT_ISSUER, ADMIN_AUDIENCE } from '../config/security';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'met_registrar_jwt_secret_key_2026_xyz';
 const prisma = new PrismaClient();
 
 export interface AuthenticatedRequest extends Request {
@@ -15,22 +15,41 @@ export interface AuthenticatedRequest extends Request {
   };
 }
 
-export function authenticateToken(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
+export function createAuthenticateToken(database = prisma) {
+  return async function authenticate(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader?.match(/^Bearer ([^\s]+)$/i)?.[1];
 
-  if (!token) {
-    return res.status(401).json({ error: 'Access token required' });
-  }
-
-  jwt.verify(token, JWT_SECRET, (err, user: any) => {
-    if (err) {
-      return res.status(403).json({ error: 'Invalid or expired token' });
+    if (!token) {
+      return res.status(401).json({ error: 'Access token required' });
     }
-    req.user = user;
-    next();
-  });
+
+    let claims: jwt.JwtPayload;
+    try {
+      const decoded = jwt.verify(token, JWT_SECRET, {
+        algorithms: ['HS256'], issuer: JWT_ISSUER, audience: ADMIN_AUDIENCE,
+      });
+      if (typeof decoded === 'string' || typeof decoded.id !== 'string'
+        || typeof decoded.exp !== 'number') throw new Error('Invalid claims');
+      claims = decoded;
+    } catch {
+      return res.status(401).json({ error: 'Invalid or expired token. Please sign in again.' });
+    }
+    try {
+      // Use the current account permissions; deleted users and old role claims grant no access.
+      const user = await database.user.findUnique({ where: { id: claims.id },
+        select: { id: true, email: true, name: true, role: true, instituteId: true } });
+      if (!user) return res.status(401).json({ error: 'Account no longer exists. Please sign in again.' });
+      req.user = { ...user, instituteId: user.instituteId || undefined };
+      next();
+    } catch (error) {
+      console.error('Authentication lookup failed:', error);
+      return res.status(503).json({ error: 'Authentication is temporarily unavailable.' });
+    }
+  };
 }
+
+export const authenticateToken = createAuthenticateToken();
 
 export function authorizeRoles(...roles: string[]) {
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {

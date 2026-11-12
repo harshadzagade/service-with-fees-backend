@@ -1,13 +1,12 @@
 import { Router, Request, Response } from 'express';
 import { PrismaClient, FeeCalculationType } from '@prisma/client';
-import { getPresignedUploadUrl } from '../utils/fileUploader';
 import { calculateFee } from '../utils/feeCalculator';
 import { generatePayUHash } from '../utils/payuHasher';
-import * as fs from 'fs';
-import * as path from 'path';
+import { verifyUploadClaim, DocumentAccessError } from '../utils/documentStore';
+import { isValidDocument } from '../utils/fileUploader';
 
+export function createPublicRouter(prisma = new PrismaClient()) {
 const router = Router();
-const prisma = new PrismaClient();
 
 // 1. Get all active institutes
 router.get('/institutes', async (req: Request, res: Response) => {
@@ -50,57 +49,13 @@ router.get('/institutes/:id/programmes', async (req: Request, res: Response) => 
 router.get('/institutes/:id/services', async (req: Request, res: Response) => {
   try {
     const services = await prisma.service.findMany({
-      where: { instituteId: req.params.id },
+      where: { instituteId: req.params.id, isActive: true, institute: { status: 'ACTIVE' } },
     });
     res.json(services);
   } catch (error) {
     console.error('Fetch services error:', error);
     res.status(500).json({ error: 'Failed to fetch services' });
   }
-});
-
-// 4. Generate Pre-signed URL
-router.post('/presign-upload', async (req: Request, res: Response) => {
-  const { fileName, fileType } = req.body;
-  if (!fileName || !fileType) {
-    return res.status(400).json({ error: 'fileName and fileType are required' });
-  }
-  try {
-    const presignedData = await getPresignedUploadUrl(fileName, fileType);
-    res.json(presignedData);
-  } catch (error) {
-    console.error('Pre-sign URL generation error:', error);
-    res.status(500).json({ error: 'Failed to generate pre-signed URL' });
-  }
-});
-
-// 5. Local Mock PUT Upload Route (matches AWS S3 PUT request structure)
-router.put('/upload-local', (req: Request, res: Response) => {
-  const fileName = req.query.fileName as string;
-  if (!fileName) {
-    return res.status(400).json({ error: 'fileName query param is required' });
-  }
-
-  // Ensure uploads directory exists
-  const uploadDir = path.join(process.cwd(), 'uploads');
-  if (!fs.existsSync(uploadDir)) {
-    fs.mkdirSync(uploadDir, { recursive: true });
-  }
-
-  const uploadPath = path.join(uploadDir, fileName);
-  const writeStream = fs.createWriteStream(uploadPath);
-
-  req.pipe(writeStream);
-
-  writeStream.on('finish', () => {
-    console.log(`Successfully saved local upload to: ${uploadPath}`);
-    res.status(200).json({ success: true, url: `/uploads/${fileName}` });
-  });
-
-  writeStream.on('error', (err) => {
-    console.error('Local file write error:', err);
-    res.status(500).json({ error: 'Failed to write file locally' });
-  });
 });
 
 // 6. Checkout - Calculate Pricing, Create PENDING applications, and build PayU Request payload
@@ -130,11 +85,34 @@ router.post('/checkout', async (req: Request, res: Response) => {
   }
 
   try {
+    // Validate every attachment before creating any application rows.
+    for (const item of cart) {
+      if (!item || typeof item.serviceId !== 'string' || (item.files !== undefined && !Array.isArray(item.files))) {
+        return res.status(400).json({ error: 'Invalid cart attachments.' });
+      }
+      for (const file of item.files || []) {
+        if (!file || !isValidDocument(file.fileName, file.fileType)) {
+          return res.status(400).json({ error: 'Invalid document name or type.' });
+        }
+        await verifyUploadClaim(file?.s3Url, file?.fileType, file?.uploadToken);
+      }
+    }
     const institute = await prisma.institute.findUnique({ where: { id: instituteId } });
     if (!institute) return res.status(404).json({ error: 'Institute not found' });
+    if (institute.status !== 'ACTIVE') return res.status(400).json({ error: 'This institute is currently inactive.' });
 
     const programme = await prisma.programme.findUnique({ where: { id: programmeId } });
     if (!programme) return res.status(404).json({ error: 'Programme not found' });
+    if (programme.instituteId !== instituteId) return res.status(400).json({ error: 'Programme does not belong to this institute.' });
+
+    // Check the whole cart before creating rows, including stale forms opened before deactivation.
+    const activeServices = await prisma.service.findMany({
+      where: { id: { in: cart.map((item: any) => item.serviceId) }, instituteId, isActive: true },
+    });
+    const serviceById = new Map(activeServices.map((service) => [service.id, service]));
+    if (cart.some((item: any) => !serviceById.has(item.serviceId))) {
+      return res.status(400).json({ error: 'A selected service is inactive or unavailable for this institute. Please refresh and select an active service.' });
+    }
 
     const txnId = `MET_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
     const createdApplications = [];
@@ -143,13 +121,7 @@ router.post('/checkout', async (req: Request, res: Response) => {
 
     // Process each cart item to calculate GST-compliant fees and store as PENDING application
     for (const item of cart) {
-      const service = await prisma.service.findFirst({
-        where: { id: item.serviceId, instituteId: instituteId },
-      });
-
-      if (!service) {
-        return res.status(400).json({ error: `Service ID ${item.serviceId} not found under this institute` });
-      }
+      const service = serviceById.get(item.serviceId)!;
 
       serviceNames.push(service.name);
 
@@ -238,9 +210,13 @@ router.post('/checkout', async (req: Request, res: Response) => {
       },
     });
   } catch (error) {
+    if (error instanceof DocumentAccessError) return res.status(error.status).json({ error: error.message });
     console.error('Checkout error:', error);
     res.status(500).json({ error: 'Checkout failed due to internal error' });
   }
 });
 
-export default router;
+return router;
+}
+
+export default createPublicRouter();

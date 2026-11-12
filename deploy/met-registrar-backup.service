@@ -1,0 +1,20 @@
+[Unit]
+Description=MET Registrar NetApp backup worker tick
+Wants=network-online.target
+After=network-online.target remote-fs.target
+
+[Service]
+Type=oneshot
+User=met-registrar
+Group=met-registrar
+WorkingDirectory=/opt/met-registrar/service-with-fee-backend
+Environment=BACKUP_STATE_DIR=/var/lib/met-registrar/backups
+ExecStart=/usr/bin/node /opt/met-registrar/service-with-fee-backend/dist/backupWorker.js
+TimeoutStartSec=3h
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/met-registrar/backups /mnt/met-netapp
+ReadOnlyPaths=/var/lib/met-registrar/uploads /var/lib/met-registrar/uploads.security

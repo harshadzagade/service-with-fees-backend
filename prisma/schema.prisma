@@ -84,10 +84,12 @@ model Service {
   includedQuantity   Int                @default(1) @map("included_quantity")
   gstRate            Decimal            @db.Decimal(5, 2) @default(18.00) @map("gst_rate")
   isGstExempt        Boolean            @default(false) @map("is_gst_exempt")
+  isActive           Boolean            @default(true) @map("is_active")
   applications       Application[]
   createdAt          DateTime           @default(now()) @map("created_at")
   updatedAt          DateTime           @updatedAt @map("updated_at")
 
+  @@index([instituteId, isActive])
   @@map("services")
 }
 

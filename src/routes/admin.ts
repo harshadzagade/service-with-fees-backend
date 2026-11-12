@@ -63,7 +63,8 @@ router.get('/applications', authenticateToken, async (req: AuthenticatedRequest,
         : { in: ['SUCCESS', 'FULFILLED'] as ApplicationStatus[] },
     };
 
-    if (user.role !== 'SUPERADMIN' && user.instituteId) {
+    if (user.role !== 'SUPERADMIN') {
+      if (!user.instituteId) return res.status(403).json({ error: 'Institute assignment is required.' });
       where.service = {
         instituteId: user.instituteId,
       };
@@ -87,6 +88,7 @@ router.get('/applications', authenticateToken, async (req: AuthenticatedRequest,
           select: {
             id: true,
             name: true,
+            formSchema: true,
             gstRate: true,
             isGstExempt: true,
             feeCalculationType: true,
@@ -183,7 +185,8 @@ router.get('/reports', authenticateToken, async (req: AuthenticatedRequest, res:
       status: { in: ['SUCCESS', 'FULFILLED'] as ApplicationStatus[] },
     };
 
-    if (user.role !== 'SUPERADMIN' && user.instituteId) {
+    if (user.role !== 'SUPERADMIN') {
+      if (!user.instituteId) return res.status(403).json({ error: 'Institute assignment is required.' });
       where.service = {
         instituteId: user.instituteId,
       };
@@ -221,7 +224,7 @@ router.get('/reports', authenticateToken, async (req: AuthenticatedRequest, res:
     });
 
     const pendingWhere: any = { status: 'PENDING' };
-    if (user.role !== 'SUPERADMIN' && user.instituteId) {
+    if (user.role !== 'SUPERADMIN') {
       pendingWhere.service = { instituteId: user.instituteId };
     }
     const totalPendingCount = await prisma.application.count({ where: pendingWhere });
@@ -451,7 +454,8 @@ router.get('/services', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITU
   const user = req.user!;
   try {
     const where: any = {};
-    if (user.role === 'INSTITUTE_ADMIN' && user.instituteId) {
+    if (user.role === 'INSTITUTE_ADMIN') {
+      if (!user.instituteId) return res.status(403).json({ error: 'Institute assignment is required.' });
       where.instituteId = user.instituteId;
     }
     const services = await prisma.service.findMany({
@@ -466,6 +470,9 @@ router.get('/services', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITU
 });
 
 router.post('/services', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+  if (req.body.isActive !== undefined && typeof req.body.isActive !== 'boolean') {
+    return res.status(400).json({ error: 'isActive must be true or false.' });
+  }
   const {
     instituteId,
     name,
@@ -494,6 +501,7 @@ router.post('/services', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTIT
         additionalPrice: additionalPrice || 0,
         gstRate: gstRate || 18,
         isGstExempt: !!isGstExempt,
+        isActive: req.body.isActive ?? true,
       },
     });
 
@@ -507,6 +515,9 @@ router.post('/services', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTIT
 });
 
 router.put('/services/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+  if (req.body.isActive !== undefined && typeof req.body.isActive !== 'boolean') {
+    return res.status(400).json({ error: 'isActive must be true or false.' });
+  }
   const { id } = req.params;
   const {
     name,
@@ -528,6 +539,7 @@ router.put('/services/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'INS
     }
 
     const oldSrv = await prisma.service.findUnique({ where: { id } });
+    if (!oldSrv) return res.status(404).json({ error: 'Service not found.' });
     const service = await prisma.service.update({
       where: { id },
       data: {
@@ -538,6 +550,7 @@ router.put('/services/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'INS
         additionalPrice: additionalPrice || 0,
         gstRate: gstRate || 18,
         isGstExempt: !!isGstExempt,
+        ...(req.body.isActive === undefined ? {} : { isActive: req.body.isActive }),
       },
     });
 

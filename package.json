@@ -3,8 +3,19 @@
   "version": "1.0.0",
   "description": "Backend API for MET Registrar Services & Verification Portal",
   "main": "dist/index.js",
+  "engines": {
+    "node": ">=20.9.0"
+  },
   "scripts": {
     "build": "tsc",
+    "test": "npm run build && node --test tests/uploads.test.cjs tests/privacy.test.cjs tests/payments.test.cjs tests/backups.test.cjs tests/serviceAvailability.test.cjs",
+    "test:services": "npm run build && node --test tests/serviceAvailability.test.cjs",
+    "test:uploads": "npm run build && node --test tests/uploads.test.cjs",
+    "test:security": "npm run build && node --test tests/uploads.test.cjs tests/privacy.test.cjs tests/payments.test.cjs",
+    "check:scanner": "node dist/checkScanner.js",
+    "scan:existing": "node dist/scanExisting.js",
+    "backup:worker": "node dist/backupWorker.js",
+    "test:backups": "npm run build && node --test tests/backups.test.cjs",
     "start": "node dist/index.js",
     "dev": "ts-node src/index.ts",
     "prisma:generate": "prisma generate",
@@ -16,8 +27,6 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1073.0",
-    "@aws-sdk/s3-request-presigner": "^3.1073.0",
     "@prisma/client": "^5.11.0",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
@@ -27,7 +36,9 @@
     "jsonwebtoken": "^9.0.2",
     "multer": "^1.4.5-lts.1",
     "nodemailer": "^6.9.13",
+    "pdf-lib": "^1.17.1",
     "pdfkit": "^0.15.0",
+    "sharp": "^0.35.5",
     "zod": "^3.22.4"
   },
   "devDependencies": {

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check MET Registrar backup schedule and manual queue every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+Unit=met-registrar-backup.service
+
+[Install]
+WantedBy=timers.target

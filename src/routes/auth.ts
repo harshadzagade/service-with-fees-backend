@@ -2,10 +2,10 @@ import { Router, Request, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import * as jwt from 'jsonwebtoken';
+import { JWT_SECRET, JWT_ISSUER, ADMIN_AUDIENCE } from '../config/security';
 
 const router = Router();
 const prisma = new PrismaClient();
-const JWT_SECRET = process.env.JWT_SECRET || 'met_registrar_jwt_secret_key_2026_xyz';
 
 router.post('/login', async (req: Request, res: Response) => {
   const { email, password } = req.body;
@@ -66,7 +66,7 @@ router.post('/login', async (req: Request, res: Response) => {
         instituteId: user.instituteId,
       },
       JWT_SECRET,
-      { expiresIn: '8h' }
+      { expiresIn: '8h', algorithm: 'HS256', issuer: JWT_ISSUER, audience: ADMIN_AUDIENCE }
     );
 
     // Write Login Audit Log

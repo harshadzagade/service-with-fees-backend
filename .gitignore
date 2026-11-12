@@ -2,4 +2,10 @@ node_modules/
 dist/
 .env
 uploads/
+uploads.quarantine/
+uploads.security/
+uploads.scan-reports/
+.npm-cache/
+.backup-state/
+.prisma-tmp/
 *.log

@@ -1,12 +1,13 @@
 import express from 'express';
 import cors from 'cors';
 import * as dotenv from 'dotenv';
-import * as path from 'path';
 import * as fs from 'fs';
 import { apiLimiter, strictLimiter } from './middleware/rateLimiter';
 
 // Load env configuration
 dotenv.config();
+import './config/security';
+import documentsRouter, { blockPublicDocuments } from './routes/documents';
 
 // Initialize Express App
 const app = express();
@@ -30,37 +31,47 @@ app.use('/api/public/checkout', strictLimiter);
 // Enforce general rate limiter on all API endpoints
 app.use('/api', apiLimiter);
 
+// Handle raw document bodies before the general JSON/form parsers consume them.
+import uploadsRouter from './routes/uploads';
+import { getUploadsDirectory } from './utils/fileUploader';
+app.use('/api/public', uploadsRouter);
+
 // Express Parser Middlewares
 app.use(express.json());
 // URL Encoded parsing is absolutely essential for handling PayU post-back callbacks
 app.use(express.urlencoded({ extended: true }));
 
 // Ensure uploads folder exists locally
-const uploadsPath = path.join(process.cwd(), 'uploads');
+const uploadsPath = getUploadsDirectory();
 if (!fs.existsSync(uploadsPath)) {
   fs.mkdirSync(uploadsPath, { recursive: true });
   console.log(`Created uploads folder at: ${uploadsPath}`);
 }
 
-// Serve uploads folder as static files
-app.use('/uploads', express.static(uploadsPath));
+// Never serve document files directly, even to callers who know an old URL.
+app.use('/uploads', blockPublicDocuments);
 
 // Import routers
 import authRouter from './routes/auth';
 import publicRouter from './routes/public';
 import paymentsRouter from './routes/payments';
 import adminRouter from './routes/admin';
+import backupsRouter from './routes/backups';
+import serviceStatusRouter from './routes/serviceStatus';
 
 // Register routes
 app.use('/api/auth', authRouter);
 app.use('/api/public', publicRouter);
 app.use('/api/payments', paymentsRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api/admin/documents', documentsRouter);
+app.use('/api/admin/backups', backupsRouter);
+app.use('/api/admin/services', serviceStatusRouter);
 
 // Basic root route
 app.get('/', (req, res) => {
   res.json({
-    message: 'MET Registrar Services & Verification Portal Backend is running.',
+    message: 'MET Academic Services & Verification Portal Backend is running.',
     version: '2.0.0 (Detailed MVP)',
     status: 'Healthy',
   });
