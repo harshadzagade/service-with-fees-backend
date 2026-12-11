@@ -2,6 +2,8 @@ import { PrismaClient, FeeCalculationType, UserRole } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import * as fs from 'fs';
 import * as path from 'path';
+import 'dotenv/config';
+import { encryptedInstituteSettings } from '../src/utils/settingsSecrets';
 
 const prisma = new PrismaClient();
 
@@ -35,21 +37,19 @@ async function main() {
   // 3. Upsert Institutes and admin accounts
   const createdInstitutes: { [code: string]: any } = {};
   for (const inst of masterData.institutes) {
+    const existing = await prisma.institute.findUnique({ where: { code: inst.code } });
+    const credentials = encryptedInstituteSettings(inst, existing || {});
     const dbInst = await prisma.institute.upsert({
       where: { code: inst.code },
       update: {
         name: inst.name,
-        payuMerchantKey: inst.payuMerchantKey,
-        payuSalt: inst.payuSalt,
-        smtpConfig: inst.smtpConfig,
+        ...credentials,
         gstin: inst.gstin,
       },
       create: {
         name: inst.name,
         code: inst.code,
-        payuMerchantKey: inst.payuMerchantKey,
-        payuSalt: inst.payuSalt,
-        smtpConfig: inst.smtpConfig,
+        ...credentials,
         gstin: inst.gstin,
         status: 'ACTIVE',
       },

@@ -2,9 +2,11 @@ import { Router, Response } from 'express';
 import { PrismaClient, ApplicationStatus, FeeCalculationType, UserRole } from '@prisma/client';
 import { authenticateToken, authorizeRoles, AuthenticatedRequest } from '../middleware/auth';
 import * as bcrypt from 'bcryptjs';
+import { safeInstitute, encryptedInstituteSettings, redactSettingsAudit, SettingsInputError } from '../utils/settingsSecrets';
+import { clearSessionCookie } from '../utils/adminSessions';
 
+export function createAdminRouter(prisma = new PrismaClient(), authenticate = authenticateToken) {
 const router = Router();
-const prisma = new PrismaClient();
 
 // Helper to write to database audit_logs table
 function getDiff(oldObj: any, newObj: any) {
@@ -28,7 +30,7 @@ async function logAction(req: AuthenticatedRequest, action: string, details?: an
     const userAgent = req.headers['user-agent'] || '';
 
     const finalDetails = {
-      ...(details || {}),
+      ...redactSettingsAudit(details || {}),
       metadata: { ip, userAgent },
     };
 
@@ -52,7 +54,7 @@ async function logAction(req: AuthenticatedRequest, action: string, details?: an
 // ==========================================
 
 // Fetch Applications (paid/completed)
-router.get('/applications', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+router.get('/applications', authenticate, async (req: AuthenticatedRequest, res: Response) => {
   const { status, search } = req.query;
   const user = req.user!;
 
@@ -124,7 +126,7 @@ router.get('/applications', authenticateToken, async (req: AuthenticatedRequest,
 });
 
 // Mark Application as FULFILLED (processed offline)
-router.put('/applications/:id/fulfill', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+router.put('/applications/:id/fulfill', authenticate, async (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { remarks } = req.body;
   const user = req.user!;
@@ -177,7 +179,7 @@ router.put('/applications/:id/fulfill', authenticateToken, async (req: Authentic
 });
 
 // Analytics & Financial Reporting
-router.get('/reports', authenticateToken, async (req: AuthenticatedRequest, res: Response) => {
+router.get('/reports', authenticate, async (req: AuthenticatedRequest, res: Response) => {
   const user = req.user!;
 
   try {
@@ -254,7 +256,7 @@ router.get('/reports', authenticateToken, async (req: AuthenticatedRequest, res:
 // ==========================================
 
 // --- AUDIT LOGS VIEW ---
-router.get('/audit-logs', authenticateToken, authorizeRoles('SUPERADMIN'), async (req, res) => {
+router.get('/audit-logs', authenticate, authorizeRoles('SUPERADMIN'), async (req, res) => {
   const { search } = req.query;
   try {
     const where: any = {};
@@ -272,31 +274,33 @@ router.get('/audit-logs', authenticateToken, authorizeRoles('SUPERADMIN'), async
       orderBy: { createdAt: 'desc' },
       take: 150,
     });
-    res.json(logs);
+    res.json(logs.map(log => ({ ...log, details: redactSettingsAudit(log.details) })));
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch audit logs' });
   }
 });
 
 // --- INSTITUTES CRUD ---
-router.get('/institutes', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.get('/institutes', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   const user = req.user!;
   try {
     const where: any = {};
-    if (user.role === 'INSTITUTE_ADMIN' && user.instituteId) {
+    if (user.role === 'INSTITUTE_ADMIN') {
+      if (!user.instituteId) return res.status(403).json({ error: 'Institute assignment is required.' });
       where.id = user.instituteId;
     }
     const insts = await prisma.institute.findMany({
       where,
       orderBy: { name: 'asc' },
     });
-    res.json(insts);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(insts.map(safeInstitute));
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch institutes' });
   }
 });
 
-router.post('/institutes', authenticateToken, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res) => {
+router.post('/institutes', authenticate, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res) => {
   const { name, code, payuMerchantKey, payuSalt, smtpConfig, gstin, status } = req.body;
   if (!name || !code) return res.status(400).json({ error: 'Name and Code are required' });
 
@@ -305,9 +309,7 @@ router.post('/institutes', authenticateToken, authorizeRoles('SUPERADMIN'), asyn
       data: {
         name,
         code: code.toUpperCase(),
-        payuMerchantKey,
-        payuSalt,
-        smtpConfig: smtpConfig || {},
+        ...encryptedInstituteSettings({ payuMerchantKey, payuSalt, smtpConfig }),
         gstin,
         status: status || 'ACTIVE',
       },
@@ -315,14 +317,16 @@ router.post('/institutes', authenticateToken, authorizeRoles('SUPERADMIN'), asyn
 
     await logAction(req, 'CREATE_INSTITUTE', { code: inst.code, name: inst.name });
 
-    res.json(inst);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(safeInstitute(inst));
   } catch (error: any) {
+    if (error instanceof SettingsInputError) return res.status(400).json({ error: error.message });
     if (error.code === 'P2002') return res.status(400).json({ error: 'Institute Code already exists' });
     res.status(500).json({ error: 'Failed to create institute' });
   }
 });
 
-router.put('/institutes/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.put('/institutes/:id', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
   const { name, payuMerchantKey, payuSalt, smtpConfig, gstin, status } = req.body;
   const user = req.user!;
@@ -335,28 +339,33 @@ router.put('/institutes/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'I
     }
 
     const oldInst = await prisma.institute.findUnique({ where: { id } });
+    if (!oldInst) return res.status(404).json({ error: 'Institute not found' });
     const inst = await prisma.institute.update({
       where: { id },
       data: {
         name: user.role === 'SUPERADMIN' ? name : oldInst?.name,
-        payuMerchantKey,
-        payuSalt,
-        smtpConfig: smtpConfig || {},
+        ...encryptedInstituteSettings({ payuMerchantKey, payuSalt, smtpConfig }, oldInst),
         gstin,
         status: user.role === 'SUPERADMIN' ? status : oldInst?.status,
       },
     });
 
-    await logAction(req, 'UPDATE_INSTITUTE', { id: inst.id, name: inst.name, code: inst.code, changes: getDiff(oldInst, inst) });
+    await logAction(req, 'UPDATE_INSTITUTE', {
+      id: inst.id, name: inst.name, code: inst.code,
+      changes: getDiff(safeInstitute(oldInst), safeInstitute(inst)),
+      credentialsReplaced: [payuMerchantKey ? 'merchant key' : '', payuSalt ? 'merchant salt' : '', smtpConfig?.pass ? 'SMTP password' : ''].filter(Boolean),
+    });
 
-    res.json(inst);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(safeInstitute(inst));
   } catch (error) {
+    if (error instanceof SettingsInputError) return res.status(400).json({ error: error.message });
     res.status(500).json({ error: 'Failed to update institute' });
   }
 });
 
 // --- PROGRAMMES CRUD ---
-router.get('/programmes', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.get('/programmes', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   const user = req.user!;
   try {
     const where: any = {};
@@ -374,7 +383,7 @@ router.get('/programmes', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTI
   }
 });
 
-router.post('/programmes', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.post('/programmes', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   const { instituteId, name, category, duration } = req.body;
   const user = req.user!;
 
@@ -396,7 +405,7 @@ router.post('/programmes', authenticateToken, authorizeRoles('SUPERADMIN', 'INST
   }
 });
 
-router.put('/programmes/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.put('/programmes/:id', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
   const { name, category, duration, instituteId } = req.body;
   const user = req.user!;
@@ -428,7 +437,7 @@ router.put('/programmes/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'I
   }
 });
 
-router.delete('/programmes/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.delete('/programmes/:id', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
   const user = req.user!;
   try {
@@ -450,7 +459,7 @@ router.delete('/programmes/:id', authenticateToken, authorizeRoles('SUPERADMIN',
 });
 
 // --- SERVICES CRUD ---
-router.get('/services', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.get('/services', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   const user = req.user!;
   try {
     const where: any = {};
@@ -469,7 +478,7 @@ router.get('/services', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITU
   }
 });
 
-router.post('/services', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.post('/services', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   if (req.body.isActive !== undefined && typeof req.body.isActive !== 'boolean') {
     return res.status(400).json({ error: 'isActive must be true or false.' });
   }
@@ -514,7 +523,7 @@ router.post('/services', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTIT
   }
 });
 
-router.put('/services/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.put('/services/:id', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   if (req.body.isActive !== undefined && typeof req.body.isActive !== 'boolean') {
     return res.status(400).json({ error: 'isActive must be true or false.' });
   }
@@ -562,7 +571,7 @@ router.put('/services/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'INS
   }
 });
 
-router.delete('/services/:id', authenticateToken, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
+router.delete('/services/:id', authenticate, authorizeRoles('SUPERADMIN', 'INSTITUTE_ADMIN'), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
   const user = req.user!;
   try {
@@ -584,7 +593,7 @@ router.delete('/services/:id', authenticateToken, authorizeRoles('SUPERADMIN', '
 });
 
 // --- USERS CRUD ---
-router.get('/users', authenticateToken, authorizeRoles('SUPERADMIN'), async (req, res) => {
+router.get('/users', authenticate, authorizeRoles('SUPERADMIN'), async (req, res) => {
   try {
     const users = await prisma.user.findMany({
       include: { institute: { select: { name: true } } },
@@ -600,7 +609,7 @@ router.get('/users', authenticateToken, authorizeRoles('SUPERADMIN'), async (req
   }
 });
 
-router.post('/users', authenticateToken, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res) => {
+router.post('/users', authenticate, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res) => {
   const { email, name, password, role, instituteId } = req.body;
   if (!email || !name || !password || !role) {
     return res.status(400).json({ error: 'Missing required user fields' });
@@ -628,8 +637,8 @@ router.post('/users', authenticateToken, authorizeRoles('SUPERADMIN'), async (re
   }
 });
 
-router.put('/profile', authenticateToken, async (req: AuthenticatedRequest, res) => {
-  const { name, email, password } = req.body;
+router.put('/profile', authenticate, async (req: AuthenticatedRequest, res) => {
+  const { name, email, password, currentPassword } = req.body;
   const loggedInUser = req.user!;
 
   if (!email || !name) {
@@ -638,26 +647,35 @@ router.put('/profile', authenticateToken, async (req: AuthenticatedRequest, res)
 
   try {
     const updateData: any = { name, email };
+    const changesPassword = typeof password === 'string' && Boolean(password.trim());
+    if (changesPassword || email !== loggedInUser.email) {
+      const current = await prisma.user.findUnique({ where: { id: loggedInUser.id } });
+      if (!current || typeof currentPassword !== 'string' || !await bcrypt.compare(currentPassword, current.password)) {
+        return res.status(400).json({ error: 'Enter your current password to change your email or password.' });
+      }
+    }
     if (password && password.trim()) {
       updateData.password = await bcrypt.hash(password.trim(), 10);
     }
 
-    const updated = await prisma.user.update({
-      where: { id: loggedInUser.id },
-      data: updateData,
+    const updated = await prisma.$transaction(async tx => {
+      const user = await tx.user.update({ where: { id: loggedInUser.id }, data: updateData });
+      if (changesPassword) await tx.adminSession.deleteMany({ where: { userId: loggedInUser.id } });
+      return user;
     });
 
     await logAction(req, 'UPDATE_PROFILE', { email: updated.email, name: updated.name });
 
     const { password: _, ...safeUser } = updated;
-    res.json(safeUser);
+    if (changesPassword) clearSessionCookie(res);
+    res.json({ ...safeUser, sessionRevoked: changesPassword });
   } catch (error: any) {
     if (error.code === 'P2002') return res.status(400).json({ error: 'Email already exists' });
     res.status(500).json({ error: 'Failed to update profile' });
   }
 });
 
-router.put('/users/:id', authenticateToken, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res) => {
+router.put('/users/:id', authenticate, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
   const { email, name, role, instituteId } = req.body;
   if (!email || !name || !role) {
@@ -666,14 +684,17 @@ router.put('/users/:id', authenticateToken, authorizeRoles('SUPERADMIN'), async 
 
   try {
     const oldUser = await prisma.user.findUnique({ where: { id } });
-    const updated = await prisma.user.update({
-      where: { id },
-      data: {
+    const updated = await prisma.$transaction(async tx => {
+      const updated = await tx.user.update({ where: { id }, data: {
         email,
         name,
         role: role as UserRole,
         instituteId: role === 'SUPERADMIN' ? null : instituteId,
-      },
+      } });
+      if (oldUser?.role !== updated.role || oldUser?.instituteId !== updated.instituteId) {
+        await tx.adminSession.deleteMany({ where: { userId: id } });
+      }
+      return updated;
     });
 
     await logAction(req, 'UPDATE_USER', { targetUserId: updated.id, targetEmail: updated.email, targetName: updated.name, role: updated.role, changes: getDiff(oldUser, updated) });
@@ -686,7 +707,7 @@ router.put('/users/:id', authenticateToken, authorizeRoles('SUPERADMIN'), async 
   }
 });
 
-router.put('/users/:id/reset-password', authenticateToken, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res) => {
+router.put('/users/:id/reset-password', authenticate, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res) => {
   const { id } = req.params;
   const { password } = req.body;
   if (!password) {
@@ -695,20 +716,22 @@ router.put('/users/:id/reset-password', authenticateToken, authorizeRoles('SUPER
 
   try {
     const hashedPassword = await bcrypt.hash(password, 10);
-    const user = await prisma.user.update({
-      where: { id },
-      data: { password: hashedPassword },
+    const user = await prisma.$transaction(async tx => {
+      const user = await tx.user.update({ where: { id }, data: { password: hashedPassword } });
+      await tx.adminSession.deleteMany({ where: { userId: id } });
+      return user;
     });
 
     await logAction(req, 'RESET_PASSWORD', { targetUserId: user.id, targetEmail: user.email, targetName: user.name });
 
-    res.json({ message: 'Password reset successfully' });
+    if (req.user!.id === id) clearSessionCookie(res);
+    res.json({ message: 'Password reset successfully', sessionRevoked: req.user!.id === id });
   } catch (error) {
     res.status(500).json({ error: 'Failed to reset password' });
   }
 });
 
-router.delete('/users/:id', authenticateToken, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res: Response) => {
+router.delete('/users/:id', authenticate, authorizeRoles('SUPERADMIN'), async (req: AuthenticatedRequest, res: Response) => {
   try {
     const requestingUser = req.user!;
     if (requestingUser.id === req.params.id) {
@@ -725,4 +748,6 @@ router.delete('/users/:id', authenticateToken, authorizeRoles('SUPERADMIN'), asy
   }
 });
 
-export default router;
+return router;
+}
+export default createAdminRouter();

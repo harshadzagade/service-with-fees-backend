@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { verifyPayUHash } from '../utils/payuHasher';
 import { sendPaymentSuccessEmail } from '../utils/emailSender';
 import { PaymentInputError, recordSuccessfulPayment, recordFailedPayment } from '../utils/paymentProcessor';
+import { decryptSetting } from '../utils/settingsSecrets';
 
 export function createPaymentsRouter(database = new PrismaClient(), sendEmail = sendPaymentSuccessEmail) {
   const router = Router();
@@ -16,16 +17,17 @@ export function createPaymentsRouter(database = new PrismaClient(), sendEmail = 
     });
     if (!first) throw new PaymentInputError('Transaction not found.');
     const institute = first.service.institute;
+    const merchantKey = decryptSetting(institute.payuMerchantKey, 'payuMerchantKey') || 'DEFAULT_SANDBOX_KEY';
+    const merchantSalt = decryptSetting(institute.payuSalt, 'payuSalt') || 'DEFAULT_SANDBOX_SALT';
     if (process.env.NODE_ENV === 'production'
-      && (!institute.payuMerchantKey || !institute.payuSalt || /MOCK|DEFAULT_SANDBOX/.test(institute.payuMerchantKey))) {
+      && (!institute.payuMerchantKey || !institute.payuSalt || /MOCK|DEFAULT_SANDBOX/.test(merchantKey))) {
       throw new Error('Production payment merchant configuration is missing.');
     }
-    const merchantKey = institute.payuMerchantKey || 'DEFAULT_SANDBOX_KEY';
     if (payload.key !== merchantKey) throw new PaymentInputError('Incorrect payment merchant.');
     const sandbox = process.env.NODE_ENV !== 'production'
       && (merchantKey === 'DEFAULT_SANDBOX_KEY' || merchantKey.includes('MOCK'));
     if (!sandbox && (typeof payload.hash !== 'string'
-      || !verifyPayUHash({ ...payload, salt: institute.payuSalt || 'DEFAULT_SANDBOX_SALT' }, payload.hash))) {
+      || !verifyPayUHash({ ...payload, salt: merchantSalt }, payload.hash))) {
       throw new PaymentInputError('Hash verification failed.');
     }
   }

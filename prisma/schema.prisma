@@ -34,19 +34,35 @@ model User {
   role         UserRole   @default(INSTITUTE_ADMIN)
   instituteId  String?    @map("institute_id")
   institute    Institute? @relation(fields: [instituteId], references: [id])
+  sessions     AdminSession[]
   createdAt    DateTime   @default(now()) @map("created_at")
   updatedAt    DateTime   @updatedAt @map("updated_at")
 
   @@map("users")
 }
 
+model AdminSession {
+  id             String   @id // SHA-256 of the opaque cookie; never store the cookie itself
+  userId         String   @map("user_id")
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentialHash String   @map("credential_hash")
+  createdAt      DateTime @default(now()) @map("created_at")
+  lastSeenAt     DateTime @default(now()) @map("last_seen_at")
+  expiresAt      DateTime @map("expires_at")
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([lastSeenAt])
+  @@map("admin_sessions")
+}
+
 model Institute {
   id               String      @id @default(uuid())
   name             String
   code             String      @unique
-  payuMerchantKey  String?     @map("payu_merchant_key")
-  payuSalt         String?     @map("payu_salt")
-  smtpConfig       Json?       @map("smtp_config") // JSON containing host, port, user, pass, ccEmail
+  payuMerchantKey  String?     @map("payu_merchant_key") // AES-GCM envelope; decrypt only on backend
+  payuSalt         String?     @map("payu_salt") // AES-GCM envelope
+  smtpConfig       Json?       @map("smtp_config") // host, port, user, ccEmail; pass is an AES-GCM envelope
   gstin            String?
   status           String      @default("ACTIVE") // ACTIVE, INACTIVE
   programmes       Programme[]
@@ -86,11 +102,27 @@ model Service {
   isGstExempt        Boolean            @default(false) @map("is_gst_exempt")
   isActive           Boolean            @default(true) @map("is_active")
   applications       Application[]
+  templates          ServiceTemplate[]
   createdAt          DateTime           @default(now()) @map("created_at")
   updatedAt          DateTime           @updatedAt @map("updated_at")
 
   @@index([instituteId, isActive])
   @@map("services")
+}
+
+model ServiceTemplate {
+  id           String   @id @default(uuid())
+  serviceId    String   @map("service_id")
+  service      Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  fileName     String   @map("file_name")
+  storedName   String   @unique @map("stored_name")
+  fileType     String   @map("file_type")
+  size         Int
+  sha256       String
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([serviceId])
+  @@map("service_templates")
 }
 
 model Application {

@@ -1,11 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
-import * as jwt from 'jsonwebtoken';
 import { PrismaClient } from '@prisma/client';
-import { JWT_SECRET, JWT_ISSUER, ADMIN_AUDIENCE } from '../config/security';
+import { clearSessionCookie, credentialHash, hashSession, readSessionCookie, requireTrustedOrigin,
+  SESSION_IDLE_MS, validCsrf } from '../utils/adminSessions';
 
 const prisma = new PrismaClient();
 
 export interface AuthenticatedRequest extends Request {
+  adminSession?: { id: string; token: string; expiresAt: Date; lastSeenAt: Date };
   user?: {
     id: string;
     email: string;
@@ -17,30 +18,38 @@ export interface AuthenticatedRequest extends Request {
 
 export function createAuthenticateToken(database = prisma) {
   return async function authenticate(req: AuthenticatedRequest, res: Response, next: NextFunction) {
-    const authHeader = req.headers['authorization'];
-    const token = authHeader?.match(/^Bearer ([^\s]+)$/i)?.[1];
-
+    res.setHeader('Cache-Control', 'no-store');
+    const token = readSessionCookie(req);
     if (!token) {
-      return res.status(401).json({ error: 'Access token required' });
-    }
-
-    let claims: jwt.JwtPayload;
-    try {
-      const decoded = jwt.verify(token, JWT_SECRET, {
-        algorithms: ['HS256'], issuer: JWT_ISSUER, audience: ADMIN_AUDIENCE,
-      });
-      if (typeof decoded === 'string' || typeof decoded.id !== 'string'
-        || typeof decoded.exp !== 'number') throw new Error('Invalid claims');
-      claims = decoded;
-    } catch {
-      return res.status(401).json({ error: 'Invalid or expired token. Please sign in again.' });
+      clearSessionCookie(res);
+      return res.status(401).json({ error: 'Please sign in again.' });
     }
     try {
-      // Use the current account permissions; deleted users and old role claims grant no access.
-      const user = await database.user.findUnique({ where: { id: claims.id },
-        select: { id: true, email: true, name: true, role: true, instituteId: true } });
-      if (!user) return res.status(401).json({ error: 'Account no longer exists. Please sign in again.' });
-      req.user = { ...user, instituteId: user.instituteId || undefined };
+      const session = await database.adminSession.findUnique({ where: { id: hashSession(token) }, include: { user: true } });
+      const now = new Date();
+      if (!session || !session.user || session.expiresAt <= now
+        || session.lastSeenAt.getTime() <= now.getTime() - SESSION_IDLE_MS
+        || session.credentialHash !== credentialHash(session.user.password)) {
+        if (session) await database.adminSession.deleteMany({ where: { id: session.id } });
+        clearSessionCookie(res);
+        return res.status(401).json({ error: 'Session expired or revoked. Please sign in again.' });
+      }
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+        let trusted = false;
+        requireTrustedOrigin(req, res, () => { trusted = true; });
+        if (!trusted) return;
+        if (!validCsrf(req, token)) return res.status(403).json({ code: 'CSRF_INVALID', error: 'Session security check failed. Refresh the page and try again.' });
+      }
+      // Session checks are read-only so background revalidation cannot extend idle time.
+      if (!req.originalUrl.split('?')[0].endsWith('/auth/session')) {
+        const updated = await database.adminSession.updateMany({ where: { id: session.id,
+          expiresAt: { gt: now }, lastSeenAt: { gt: new Date(now.getTime() - SESSION_IDLE_MS) } }, data: { lastSeenAt: now } });
+        if (!updated.count) { clearSessionCookie(res); return res.status(401).json({ error: 'Session revoked. Please sign in again.' }); }
+        session.lastSeenAt = now;
+      }
+      const user = session.user;
+      req.user = { id: user.id, email: user.email, name: user.name, role: user.role, instituteId: user.instituteId || undefined };
+      req.adminSession = { id: session.id, token, expiresAt: session.expiresAt, lastSeenAt: session.lastSeenAt };
       next();
     } catch (error) {
       console.error('Authentication lookup failed:', error);

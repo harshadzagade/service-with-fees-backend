@@ -4,6 +4,7 @@ import { calculateFee } from '../utils/feeCalculator';
 import { generatePayUHash } from '../utils/payuHasher';
 import { verifyUploadClaim, DocumentAccessError } from '../utils/documentStore';
 import { isValidDocument } from '../utils/fileUploader';
+import { decryptSetting } from '../utils/settingsSecrets';
 
 export function createPublicRouter(prisma = new PrismaClient()) {
 const router = Router();
@@ -100,6 +101,12 @@ router.post('/checkout', async (req: Request, res: Response) => {
     const institute = await prisma.institute.findUnique({ where: { id: instituteId } });
     if (!institute) return res.status(404).json({ error: 'Institute not found' });
     if (institute.status !== 'ACTIVE') return res.status(400).json({ error: 'This institute is currently inactive.' });
+    // Resolve credentials before creating applications; corrupt/missing production config must fail closed.
+    const merchantKey = decryptSetting(institute.payuMerchantKey, 'payuMerchantKey') || 'DEFAULT_SANDBOX_KEY';
+    const merchantSalt = decryptSetting(institute.payuSalt, 'payuSalt') || 'DEFAULT_SANDBOX_SALT';
+    if (process.env.NODE_ENV === 'production' && (!institute.payuMerchantKey || !institute.payuSalt || /MOCK|DEFAULT_SANDBOX/.test(merchantKey))) {
+      throw new Error('Production payment merchant configuration is missing.');
+    }
 
     const programme = await prisma.programme.findUnique({ where: { id: programmeId } });
     if (!programme) return res.status(404).json({ error: 'Programme not found' });
@@ -177,8 +184,6 @@ router.post('/checkout', async (req: Request, res: Response) => {
     }
 
     // Build PayU Request Hash
-    const merchantKey = institute.payuMerchantKey || 'DEFAULT_SANDBOX_KEY';
-    const merchantSalt = institute.payuSalt || 'DEFAULT_SANDBOX_SALT';
     const productInfo = serviceNames.join(', ').substring(0, 80); // PayU limit
 
     const payuHashParams = {

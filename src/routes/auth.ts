@@ -1,108 +1,60 @@
-import { Router, Request, Response } from 'express';
+import { Router, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-import * as jwt from 'jsonwebtoken';
-import { JWT_SECRET, JWT_ISSUER, ADMIN_AUDIENCE } from '../config/security';
+import { AuthenticatedRequest, createAuthenticateToken } from '../middleware/auth';
+import { clearSessionCookie, credentialHash, csrfForSession, hashSession, newSessionToken,
+  readSessionCookie, requireTrustedOrigin, safeSessionUser, SESSION_IDLE_MS, SESSION_MAX_AGE_MS, setSessionCookie } from '../utils/adminSessions';
 
-const router = Router();
-const prisma = new PrismaClient();
-
-router.post('/login', async (req: Request, res: Response) => {
-  const { email, password } = req.body;
-  const ip = req.ip || req.headers['x-forwarded-for'] || '';
-  const userAgent = req.headers['user-agent'] || '';
-
-  if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required' });
-  }
-
-  try {
-    const user = await prisma.user.findUnique({
-      where: { email },
-      include: { institute: true },
-    });
-
-    if (!user) {
-      // Log failed attempt (email not found)
-      await prisma.auditLog.create({
-        data: {
-          userId: null,
-          userEmail: email,
-          userName: 'unknown',
-          action: 'FAILED_LOGIN_ATTEMPT',
-          details: {
-            reason: 'User not found',
-            metadata: { ip, userAgent }
-          }
-        }
-      }).catch(() => {});
-      return res.status(401).json({ error: 'Invalid email or password' });
+export function createAuthRouter(database = new PrismaClient()) {
+  const router = Router();
+  const authenticate = createAuthenticateToken(database);
+  router.use((req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+  router.post('/login', requireTrustedOrigin, async (req, res) => {
+    const { email, password } = req.body || {};
+    if (typeof email !== 'string' || !email || email.length > 254 || typeof password !== 'string' || !password || password.length > 1024) {
+      return res.status(400).json({ error: 'A valid email and password are required.' });
     }
-
-    const isValidPassword = await bcrypt.compare(password, user.password);
-    if (!isValidPassword) {
-      // Log failed attempt (incorrect password)
-      await prisma.auditLog.create({
-        data: {
-          userId: user.id,
-          userEmail: user.email,
-          userName: user.name || 'unknown',
-          action: 'FAILED_LOGIN_ATTEMPT',
-          details: {
-            reason: 'Incorrect password',
-            metadata: { ip, userAgent }
-          }
-        }
-      }).catch(() => {});
-      return res.status(401).json({ error: 'Invalid email or password' });
-    }
-
-    const token = jwt.sign(
-      {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        instituteId: user.instituteId,
-      },
-      JWT_SECRET,
-      { expiresIn: '8h', algorithm: 'HS256', issuer: JWT_ISSUER, audience: ADMIN_AUDIENCE }
-    );
-
-    // Write Login Audit Log
+    if (process.env.NODE_ENV === 'production' && !req.secure) return res.status(400).json({ error: 'HTTPS is required to sign in.' });
     try {
-      await prisma.auditLog.create({
-        data: {
-          userId: user.id,
-          userEmail: user.email,
-          userName: user.name || 'unknown',
-          action: 'ADMIN_LOGIN',
-          details: { 
-            role: user.role,
-            metadata: { ip, userAgent }
-          },
-        },
+      const user = await database.user.findUnique({ where: { email }, include: { institute: { select: { name: true } } } });
+      if (!user || !await bcrypt.compare(password, user.password)) {
+        await database.auditLog.create({ data: { userId: user?.id || null, userEmail: email, userName: user?.name || 'unknown',
+          action: 'FAILED_LOGIN_ATTEMPT', details: { metadata: { ip: req.ip, userAgent: req.get('user-agent') || '' } } } }).catch(() => {});
+        return res.status(401).json({ error: 'Invalid email or password' });
+      }
+      const token = newSessionToken();
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + SESSION_MAX_AGE_MS);
+      await database.$transaction(async tx => {
+        const previous = readSessionCookie(req);
+        if (previous) await tx.adminSession.deleteMany({ where: { id: hashSession(previous) } });
+        await tx.adminSession.deleteMany({ where: { OR: [ { expiresAt: { lte: now } }, { lastSeenAt: { lte: new Date(now.getTime() - SESSION_IDLE_MS) } } ] } });
+        await tx.adminSession.create({ data: { id: hashSession(token), userId: user.id,
+          credentialHash: credentialHash(user.password), expiresAt, lastSeenAt: now } });
+        await tx.auditLog.create({ data: { userId: user.id, userEmail: user.email, userName: user.name,
+          action: 'ADMIN_LOGIN', details: { metadata: { ip: req.ip, userAgent: req.get('user-agent') || '' } } } });
       });
-      console.log(`[AUDIT LOG] Successful login for: ${user.email}`);
-    } catch (auditError) {
-      console.error('Failed to log admin login activity:', auditError);
+      setSessionCookie(res, token);
+      res.json({ user: safeSessionUser(user), csrfToken: csrfForSession(token), expiresAt, idleExpiresAt: new Date(now.getTime() + SESSION_IDLE_MS) });
+    } catch {
+      res.status(503).json({ error: 'Sign in is temporarily unavailable. Please try again.' });
     }
-
-    res.json({
-      token,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        role: user.role,
-        instituteId: user.instituteId,
-        instituteName: user.institute?.name || null,
-      },
-    });
-  } catch (error) {
-    console.error('Login error:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-export default router;
+  });
+  router.get('/session', authenticate, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const user = await database.user.findUnique({ where: { id: req.user!.id }, include: { institute: { select: { name: true } } } });
+      if (!user) { clearSessionCookie(res); return res.status(401).json({ error: 'Please sign in again.' }); }
+      res.json({ user: safeSessionUser(user), csrfToken: csrfForSession(req.adminSession!.token), expiresAt: req.adminSession!.expiresAt,
+        idleExpiresAt: new Date(req.adminSession!.lastSeenAt.getTime() + SESSION_IDLE_MS) });
+    } catch { res.status(503).json({ error: 'Unable to verify your session. Please try again.' }); }
+  });
+  router.post('/logout', authenticate, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      await database.adminSession.deleteMany({ where: { id: req.adminSession!.id } });
+      clearSessionCookie(res);
+      res.json({ success: true });
+    } catch { res.status(503).json({ error: 'Unable to end the session. Please try signing out again.' }); }
+  });
+  return router;
+}
+export default createAuthRouter();

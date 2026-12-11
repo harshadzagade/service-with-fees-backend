@@ -7,6 +7,10 @@ import { apiLimiter, strictLimiter } from './middleware/rateLimiter';
 // Load env configuration
 dotenv.config();
 import './config/security';
+import { requireSettingsEncryptionKey } from './utils/settingsSecrets';
+import { allowedSessionOrigins } from './utils/adminSessions';
+requireSettingsEncryptionKey();
+const sessionOrigins = allowedSessionOrigins();
 import documentsRouter, { blockPublicDocuments } from './routes/documents';
 
 // Initialize Express App
@@ -18,9 +22,10 @@ app.set('trust proxy', 1);
 
 // Enable CORS
 app.use(cors({
-  origin: '*', // For local dev, allow all clients
+  origin: (origin, callback) => callback(null, !origin || sessionOrigins.includes(origin)),
+  credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
 }));
 
 // Apply Rate Limiters
@@ -58,6 +63,7 @@ import paymentsRouter from './routes/payments';
 import adminRouter from './routes/admin';
 import backupsRouter from './routes/backups';
 import serviceStatusRouter from './routes/serviceStatus';
+import serviceTemplatesRouter from './routes/serviceTemplates';
 
 // Register routes
 app.use('/api/auth', authRouter);
@@ -67,6 +73,7 @@ app.use('/api/admin', adminRouter);
 app.use('/api/admin/documents', documentsRouter);
 app.use('/api/admin/backups', backupsRouter);
 app.use('/api/admin/services', serviceStatusRouter);
+app.use('/api', serviceTemplatesRouter);
 
 // Basic root route
 app.get('/', (req, res) => {

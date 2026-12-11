@@ -59,7 +59,8 @@ export async function scanDocument(bytes: Buffer): Promise<void> {
 }
 
 // Parse untrusted documents off the HTTP thread with bounded memory and runtime.
-export async function validateDocumentContents(bytes: Buffer, fileType: string): Promise<void> {
+export async function validateDocumentContents(bytes: Buffer, fileType: string,
+  invalidMessage = 'The document is invalid, damaged, encrypted or does not match its file type. Please upload a valid PDF, JPG or PNG.'): Promise<void> {
   return new Promise((resolve, reject) => {
     const sourceMode = path.extname(__filename) === '.ts';
     const worker = new Worker(path.join(__dirname, `documentValidationWorker.${sourceMode ? 'ts' : 'js'}`), {
@@ -74,8 +75,7 @@ export async function validateDocumentContents(bytes: Buffer, fileType: string):
       clearTimeout(timer);
       void worker.terminate();
       if (valid) resolve();
-      else reject(new UploadSecurityError(422,
-        'The document is invalid, damaged, encrypted or does not match its file type. Please upload a valid PDF, JPG or PNG.'));
+      else reject(new UploadSecurityError(422, invalidMessage));
     };
     const timer = setTimeout(() => finish(false), 15000);
     worker.on('message', (result) => finish(result === true));

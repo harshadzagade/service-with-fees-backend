@@ -1,5 +1,6 @@
 import * as nodemailer from 'nodemailer';
 import { PrismaClient } from '@prisma/client';
+import { decryptSetting } from './settingsSecrets';
 
 const prisma = new PrismaClient();
 
@@ -44,7 +45,7 @@ export async function sendPaymentSuccessEmail(params: SendEmailParams): Promise<
   const smtpHost = instSmtp?.host || process.env.SMTP_HOST || 'smtp.gmail.com';
   const smtpPort = Number(instSmtp?.port || process.env.SMTP_PORT || 587);
   const smtpUser = instSmtp?.user || process.env.SMTP_USER || 'test@example.com';
-  const smtpPass = instSmtp?.pass || process.env.SMTP_PASS || '';
+  const smtpPass = decryptSetting(instSmtp?.pass, 'smtpPassword') || process.env.SMTP_PASS || '';
   const smtpFrom = instSmtp?.from || process.env.SMTP_FROM || smtpUser || 'noreply@met.edu';
 
   const ccRecipients: string[] = [];

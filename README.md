@@ -100,6 +100,9 @@ npm run start
 ---
 
 ## 📦 Directory Structure
+
+Before deploying the updated application, follow the [session setup guide](docs/session-security.md), [settings encryption guide](docs/settings-security.md), and [service template guide](docs/service-templates.md). Apply the additive SQL scripts in `prisma/sql/add_admin_sessions.sql` and `prisma/sql/add_service_templates.sql`, regenerate Prisma, and run `npm run settings:encrypt` with the configured settings encryption key. Deploy the frontend and backend together; existing bearer logins must sign in again.
+
 - `src/index.ts` - Main Express app bootstrapping and middleware registration.
 - `src/middleware/rateLimiter.ts` - Rate limiter configurations.
 - `src/routes/` - Router controllers:
